@@ -11,6 +11,7 @@ import org.jetbrains.changelog.markdownToHTML
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.net.URI
@@ -73,6 +74,8 @@ kotlin {
 }
 tasks.withType<KotlinCompile>().configureEach {
     compilerOptions.jvmTarget = JvmTarget.JVM_21
+    // Keep coroutine debug metadata compatible with the Kotlin runtime in IDEA 2025.1.
+    compilerOptions.apiVersion = KotlinVersion.KOTLIN_2_1
     // Avoid generating bridges for internal default methods inherited from platform interfaces.
     compilerOptions.jvmDefault = JvmDefaultMode.NO_COMPATIBILITY
 }

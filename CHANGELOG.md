@@ -4,43 +4,34 @@
 
 ## [Unreleased]
 
-### Fixed
+## [0.2.9] - 2026-12-09
 
-- Skip the embedded browser when JCEF is unavailable and fall back to the Swing infoview; standalone-browser access remains available (#226).
+Special thanks to **@slavam2605** for the substantial contribution in [#224](https://github.com/onriv/lean4ij/pull/224): support for newer IntelliJ IDEs, fixes for disruptive freezes and infoview failures, and several improvements to everyday Lean editing. This work forms the core of this release.
 
-## [0.2.9] - 2026-10-14
+This is the first lean4ij release developed and prepared with LLM assistance. It has not undergone thorough manual testing. Automated checks and targeted IDE tests on real Lean projects have passed, but they do not replace comprehensive manual testing.
 
 ### Added
 
-- Unicode abbreviations: `\neg<Space>` now inserts `¬ ` (with a space) while `\neg<Tab>`/Enter inserts `¬`, as in
-  VS Code. The old "add space" flags are replaced by one setting, "Space after unicode abbreviation"
-  (Only when expanded with Space / Always / Never)
-- Multi-line messages of the diagnostics lens (`#print`, `#eval`, `#check`, ...) are shown as a block below the command
-  instead of being squashed into one line. New settings: "Show multi-line messages as a block below the command"
-  and "Max lines shown by the multi-line diagnostics lens"
-- "Lean 4" page in Settings | Editor | Code Style with two-space indentation by default
+- Expand Unicode abbreviations with a trailing space when using Space, while Tab/Enter insert only the symbol. Choose between Space-only, Always and Never in Lean 4 settings.
+- Display multi-line diagnostic messages from `#print`, `#eval` and `#check` as blocks below the command, with a configurable line limit.
+- Add a Lean 4 Code Style settings page with two-space indentation defaults.
 
 ### Fixed
 
-- `let`, `if`/`then`/`else`, `do`, `return`, `show`, `from`, `calc` and `variable` are highlighted as keywords
-  instead of identifiers/tactics
-- IDE freezes while typing: the completion popup no longer blocks the UI waiting for `completionItem/resolve`,
-  and the workspace symbol search no longer stalls the editor from Markdown-like files in a Lean project
-- The JCEF infoview went blank after an edit on 2026.x IDEs and stopped updating after the laptop slept;
-  it now reconnects to the server automatically
-- "Assertion failed" after switching editors while hovering, "no build for ..." fatal error on start-up,
-  EDT assertion when updating the internal infoview, `completionItem/resolve` errors from a synthesized text edit,
-  and "Range must be inside element being annotated" errors while typing at the end of a file
-- Support IntelliJ 2026.x / 2027.1 EAP: the external infoview failed with
-  `NoClassDefFoundError: com/intellij/ui/jcef/JBCefApp` (JCEF moved to a separate bundled plugin), lsp4j 1.0.0
-  changed `Diagnostic.message`, and `Editor.getVirtualFile()` became nullable
-- `IllegalArgumentException: Incorrect offsets` thrown from the file progress line marker when the Lean server
-  reports an empty/inverted processing range (related to #148)
+- Fix completion resolve errors and freezes while typing or searching workspace symbols.
+- Fix infoview blank pages after edits on newer IDEs, reconnect after WebSocket interruptions, and return RPC errors so requests do not remain stuck on Updating.
+- Fix startup build-event handling, internal infoview UI-thread assertions, hover assertions after switching editors, and invalid diagnostic/progress highlight ranges.
+- Highlight term-level keywords and `variable` correctly.
+- Adapt to newer IntelliJ JCEF modules, lsp4j diagnostic messages and nullable editor files (#224).
+- Restore IDEA 2025.1 progress-reporting compatibility and remove internal API dependencies (#225).
+- Fall back to the Swing infoview when JCEF is unavailable, hide unavailable embedded-browser actions, and keep standalone-browser access (#226, #228).
+- Target Kotlin API 2.1 to avoid coroutine debug metadata errors in older IDE runtimes.
 
 ### Build
 
-- Kotlin 2.4.21, IntelliJ Platform Gradle Plugin 2.19.0 with its Grammar-Kit subplugin, JDK 25 toolchain
-  (bytecode still targets Java 21), optional `platformLocalPath` to compile against an installed IDE
+- **Requires IntelliJ Platform 2025.1 or newer**, increased from 2024.2. Update LSP4IJ before installing.
+- Build with JDK 25 and Kotlin 2.4.21 while retaining Java 21 bytecode; update Gradle, IntelliJ Platform/Grammar-Kit tooling and CI dependencies.
+
 
 ## [0.2.8] - 2025-11-24
 

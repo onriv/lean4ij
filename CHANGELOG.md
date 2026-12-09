@@ -6,7 +6,7 @@
 
 ## [0.2.9] - 2026-12-09
 
-Special thanks to **@slavam2605** for the substantial contribution in [#224](https://github.com/onriv/lean4ij/pull/224): support for newer IntelliJ IDEs, fixes for disruptive freezes and infoview failures, and several improvements to everyday Lean editing. This work forms the core of this release.
+Thanks to @slavam2605 for [#224](https://github.com/onriv/lean4ij/pull/224), which brings most of the changes in this release.
 
 This is the first lean4ij release developed and prepared with LLM assistance. It has not undergone thorough manual testing. Automated checks and targeted IDE tests on real Lean projects have passed, but they do not replace comprehensive manual testing.
 

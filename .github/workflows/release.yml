@@ -18,6 +18,19 @@ jobs:
       pull-requests: write
     steps:
 
+      # Fail fast on beta tags — JetBrains Marketplace does not accept beta
+      # versions on the stable release channel, so reject early instead of
+      # going through the whole pipeline.
+      # See https://github.com/onriv/lean4ij/issues/109
+      - name: Reject beta versions
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ "$TAG" == *beta* ]]; then
+            echo "::error::Refusing to publish beta tag '$TAG'. JetBrains Marketplace does not accept beta versions."
+            exit 1
+          fi
+
       # Free GitHub Actions Environment Disk Space
       - name: Maximize Build Space
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -72,10 +85,15 @@ jobs:
 
       # Create a pull request
       - name: Create Pull Request
-        if: ${{ steps.properties.outputs.changelog != '' }}
+        if: ${{ github.event.release.body != '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if git diff --quiet; then
+            echo "No changelog changes to commit; skipping PR."
+            exit 0
+          fi
+
           VERSION="${{ github.event.release.tag_name }}"
           BRANCH="changelog-update-$VERSION"
           LABEL="release changelog"
@@ -86,7 +104,7 @@ jobs:
           git checkout -b $BRANCH
           git commit -am "Changelog update - $VERSION"
           git push --set-upstream origin $BRANCH
-          
+
           gh label create "$LABEL" \
             --description "Pull requests with release changelog update" \
             --force \

@@ -150,7 +150,11 @@ class LeanFile(private val leanProjectService: LeanProjectService, private val f
                 }
                 firstLineHighlighter!!.lineMarkerRenderer = leanFileProgressFinishedFillingLineMarkerRender
                 for (highlighter in highlighters) {
-                    markupModel.removeHighlighter(highlighter)
+                    try {
+                        highlighter.dispose()
+                    } catch (_: Throwable) {
+                        // Fix #148: highlighter may belong to a stale document or different editor
+                    }
                 }
                 for (processingInfo in info.processing) {
                     val startLine = processingInfo.range.start.line.let {
@@ -178,11 +182,15 @@ class LeanFile(private val leanProjectService: LeanProjectService, private val f
                     if (endLineOffset < startLineOffset) {
                         continue
                     }
-                    val rangeHighlighter = markupModel.addRangeHighlighter(
-                        leanFileProgressEmptyTextAttributesKey,
-                        startLineOffset, endLineOffset, HighlighterLayer.LAST, HighlighterTargetArea.LINES_IN_RANGE)
-                    rangeHighlighter.lineMarkerRenderer = leanFileProgressFillingLineMarkerRender
-                    ret.add(rangeHighlighter)
+                    try {
+                        val rangeHighlighter = markupModel.addRangeHighlighter(
+                            leanFileProgressEmptyTextAttributesKey,
+                            startLineOffset, endLineOffset, HighlighterLayer.LAST, HighlighterTargetArea.LINES_IN_RANGE)
+                        rangeHighlighter.lineMarkerRenderer = leanFileProgressFillingLineMarkerRender
+                        ret.add(rangeHighlighter)
+                    } catch (_: Throwable) {
+                        // Fix #148: document may have changed between offset calculation and highlighter creation
+                    }
                 }
             }
         }

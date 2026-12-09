@@ -39,6 +39,7 @@ import lean4ij.lsp.data.DefinitionTarget
 import lean4ij.project.LeanProjectService
 import lean4ij.util.fromJson
 import java.awt.Color
+import java.io.IOException
 
 private val logger = logger<ExternalInfoViewService>()
 
@@ -155,8 +156,17 @@ fun externalInfoViewRoute(project: Project, service : ExternalInfoViewService) :
                             @Suppress("NAME_SHADOWING")
                             val themeJson = wsGson.toJson(InfoviewEvent("updateTheme", mapOf("theme" to createThemeCss(scheme))))
                             logger.trace(themeJson)
-                            runCatching { sendWithLog(themeJson) }
-                                .onFailure { e -> logger.info("could not send theme update, websocket is probably closed: $e") }
+                            try {
+                                sendWithLog(themeJson)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                if (e.isWebSocketDisconnect()) {
+                                    logger.debug("could not send theme update, websocket closed", e)
+                                } else {
+                                    thisLogger().error("failed to send theme update", e)
+                                }
+                            }
                         }
                     })
 
@@ -187,10 +197,12 @@ fun externalInfoViewRoute(project: Project, service : ExternalInfoViewService) :
                 } catch (e: CancellationException) {
                     // the incoming loop cancels this job when the client disconnects; not an error
                     throw e
-                } catch (e: ClosedSendChannelException) {
-                    logger.info("infoview websocket closed while sending: $e")
                 } catch (e: Exception) {
-                    thisLogger().error(e)
+                    if (e.isWebSocketDisconnect()) {
+                        logger.debug("infoview websocket closed while sending", e)
+                    } else {
+                        thisLogger().error(e)
+                    }
                 }
             }
             runCatching {
@@ -231,11 +243,11 @@ fun externalInfoViewRoute(project: Project, service : ExternalInfoViewService) :
                     }
                 }
             }.onFailure { exception ->
-                when (exception) {
+                when {
                     // `incoming` is closed when the client goes away (page reload, tab closed, JCEF dropped the
                     // connection after sleep...). The browser infoview reconnects on its own, so this is routine.
-                    is ClosedReceiveChannelException, is CancellationException ->
-                        logger.info("infoview websocket disconnected: ${closeReason.await()}")
+                    exception is CancellationException || exception.isWebSocketDisconnect() ->
+                        logger.debug("infoview websocket disconnected: ${closeReason.await()}", exception)
                     else -> thisLogger().error(exception)
                 }
             }.also {
@@ -245,7 +257,11 @@ fun externalInfoViewRoute(project: Project, service : ExternalInfoViewService) :
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Exception) {
-            thisLogger().error(ex)
+            if (ex.isWebSocketDisconnect()) {
+                logger.debug("infoview websocket disconnected", ex)
+            } else {
+                thisLogger().error(ex)
+            }
         } finally {
             messageBusConnection.disconnect()
         }
@@ -287,20 +303,20 @@ fun createThemeCss(scheme: EditorColorsScheme) : String {
     theme.forEach { (t, u) ->
         if (!u.contains(".")) {
             val colorKey = ColorKey.find(u)
-            themeSb.append("    ${t}: ${scheme.getColor(colorKey)!!.toHexRgba()};\n")
+            val color = scheme.getColor(colorKey)
+            themeSb.append("    ${t}: ${color?.toHexRgba() ?: foreground};\n")
             return@forEach
         }
         val (keyStr, attrStr) = u.split(".")
         val attrKey = TextAttributesKey.find(keyStr)
         val attr = scheme.getAttributes(attrKey)
+        // Fix #170: some themes return null for foreground/background colors
         if (attrStr == "foreground") {
-            // TODO some theme gives NPE here
-            themeSb.append("    ${t}: ${attr.foregroundColor.toHexRgba()};\n")
+            themeSb.append("    ${t}: ${attr?.foregroundColor?.toHexRgba() ?: foreground};\n")
         }
         if (attrStr == "background") {
-            themeSb.append("    ${t}: ${attr.backgroundColor.toHexRgba()};\n")
+            themeSb.append("    ${t}: ${attr?.backgroundColor?.toHexRgba() ?: background};\n")
         }
-        // themeSb.append("\n")
     }
     // TODO should define some TextAttributesKey for this
 
@@ -308,8 +324,9 @@ fun createThemeCss(scheme: EditorColorsScheme) : String {
 
     // check https://plugins.jetbrains.com/docs/intellij/jcef.html?from=jetbrains.org#disposing-resources
     val scrollbarStyle = if (JcefSupport.isSupported) JBCefScrollbarsHelper.buildScrollbarsStyle() else ""
+    val headerForeground = scheme.getAttributes(Lean4TextAttributesKeys.Header.key)?.foregroundColor?.toHexRgba() ?: foreground
     return """:root {
-${themeSb}    --header-foreground-color: ${scheme.getAttributes(Lean4TextAttributesKeys.Header.key).foregroundColor.toHexRgba()};
+${themeSb}    --header-foreground-color: $headerForeground;
     --vscode-editor-background: $background;
     --vscode-editor-foreground: $foreground;
     /* fonts */
@@ -365,7 +382,34 @@ private fun DefaultWebSocketServerSession.launchRequest(requestId: String, block
         mapOf("requestId" to id, "method" to "rpcResponse",
             "error" to mapOf("code" to -32603, "message" to (e.message ?: e.toString())))
     }
-    sendWithLog(wsGson.toJson(resp))
+    try {
+        sendWithLog(wsGson.toJson(resp))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if (e.isWebSocketDisconnect()) {
+            logger.debug("ws request $id response dropped after disconnect", e)
+        } else {
+            thisLogger().error("failed to send ws request $id response", e)
+        }
+    }
+}
+
+/**
+ * Returns `true` if this throwable or any link in its [Throwable.cause] chain represents a
+ * routine WebSocket/socket disconnect (closed channel or I/O error) rather than an internal bug (#209).
+ */
+private fun Throwable.isWebSocketDisconnect(): Boolean {
+    var cur: Throwable? = this
+    while (cur != null) {
+        if (cur is ClosedReceiveChannelException ||
+            cur is ClosedSendChannelException ||
+            cur is IOException) {
+            return true
+        }
+        cur = cur.cause
+    }
+    return false
 }
 
 inline fun <reified T> fromJson(json: String) : T {

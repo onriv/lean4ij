@@ -4,9 +4,12 @@
 
 ## [Unreleased]
 
+## [0.2.9-beta.1] - 2026-12-09
+
 ### Fixed
 
 - Skip the embedded browser when JCEF is unavailable and fall back to the Swing infoview; standalone-browser access remains available (#226).
+- Target the Kotlin 2.1 runtime API supplied by IDEA 2025.1, avoiding coroutine debug metadata errors in older IDEs.
 
 ## [0.2.9] - 2026-10-14
 

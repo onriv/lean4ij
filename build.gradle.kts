@@ -12,6 +12,7 @@ import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.net.URI
 import java.net.http.HttpClient
@@ -73,6 +74,9 @@ kotlin {
 }
 tasks.withType<KotlinCompile>().configureEach {
     compilerOptions.jvmTarget = JvmTarget.JVM_21
+    // IDEA 2025.1 supplies Kotlin 2.1. API 2.3+ also emits coroutine DebugMetadata v2,
+    // which older IDE runtimes cannot read and which breaks infoview coroutine resumption.
+    compilerOptions.apiVersion = KotlinVersion.KOTLIN_2_1
     // Avoid generating bridges for internal default methods inherited from platform interfaces.
     compilerOptions.jvmDefault = JvmDefaultMode.NO_COMPATIBILITY
 }

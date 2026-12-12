@@ -10,7 +10,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
  *      add a tool window like maven and run anything support
  *      for lake
  * TODO this maybe unnecessary, the [lean4ij.run.LeanRunConfigurationType] should be enough
- *      although a seperated build window seems nice but it's IDE specific
+ *      although a separated build window seems nice but it's IDE specific
  *      as said in https://plugins.jetbrains.com/docs/intellij/external-builder-api.html
  *      like checking PyCharm it has no Build option
  * ref:

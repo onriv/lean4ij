@@ -1,5 +1,7 @@
 package lean4ij.language
 
+import com.intellij.psi.PsiErrorElement
+import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.testFramework.ParsingTestCase
 
 /**
@@ -17,6 +19,23 @@ class Lean4ParsingTest : ParsingTestCase("", "lean", Lean4ParserDefinition()) {
 
     fun testParsingDefinition() {
         doTest(true)
+    }
+
+    fun testAttributesWithMultipleArgsAndKeywords() {
+        val cases = listOf(
+            "@[continuity, fun_prop]\ntheorem t : True := trivial",
+            "@[simp, ext, aesop 50]\ntheorem t2 : True := trivial",
+            "attribute [simp, ext, Foo.bar] my_thm",
+            "@[local instance]\ndef inst : Inhabited Nat := ⟨0⟩",
+            "@[simps!]\ndef foo := 1",
+            "@[simp -high]\ntheorem t3 : True := trivial",
+            "@[to_additive (attr := simp)]\ntheorem t4 : True := trivial",
+        )
+        for (code in cases) {
+            val psiFile = parseFile("attr_test.lean", code)
+            val errors = PsiTreeUtil.findChildrenOfType(psiFile, PsiErrorElement::class.java)
+            assertTrue("Unexpected parse errors for '$code': ${errors.map { it.errorDescription }}", errors.isEmpty())
+        }
     }
 
     /**

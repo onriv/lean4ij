@@ -10,6 +10,8 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.nio.file.Path
+import kotlin.io.path.exists
+import kotlin.io.path.isRegularFile
 
 data class GitHubTag(val name: String)
 
@@ -29,6 +31,75 @@ class ElanService {
         return elanBinPath.resolve("elan")
     }
 
+    companion object {
+        private val SEMVER_REGEX = Regex("""^v(\d+)\.(\d+)\.(\d+)(?:-(rc|m)(\d+))?$""")
+
+        internal fun decodeElanDirName(dirName: String): String {
+            return dirName.replace("---", ":").replace("--", "/")
+        }
+
+        private fun versionKey(toolchain: String): String {
+            return toolchain.substringAfterLast(":")
+                .substringAfterLast("/").let { if (it == toolchain) toolchain else it }
+        }
+
+        private data class ParsedVersion(
+            val major: Int,
+            val minor: Int,
+            val patch: Int,
+            val stageRank: Int, // stable=2, rc=1, m=0
+            val stageNum: Int,
+        ) : Comparable<ParsedVersion> {
+            override fun compareTo(other: ParsedVersion): Int {
+                return compareValuesBy(
+                    this,
+                    other,
+                    { it.major },
+                    { it.minor },
+                    { it.patch },
+                    { it.stageRank },
+                    { it.stageNum },
+                )
+            }
+        }
+
+        private fun parseSemver(toolchain: String): ParsedVersion? {
+            val match = SEMVER_REGEX.matchEntire(versionKey(toolchain)) ?: return null
+            val major = match.groupValues[1].toInt()
+            val minor = match.groupValues[2].toInt()
+            val patch = match.groupValues[3].toInt()
+            val stage = match.groupValues[4]
+            val stageNum = match.groupValues[5].toIntOrNull() ?: 0
+            val stageRank = when (stage) {
+                "" -> 2
+                "rc" -> 1
+                else -> 0
+            }
+            return ParsedVersion(major, minor, patch, stageRank, stageNum)
+        }
+
+        internal fun mergeAndSortToolchains(local: List<String>, bundled: List<String>): List<String> {
+            val sortedLocal = local.sortedWith { a, b ->
+                val va = parseSemver(a)
+                val vb = parseSemver(b)
+                when {
+                    va != null && vb != null -> vb.compareTo(va) // newest semver first
+                    va != null -> -1 // semver entries before non-semver custom names
+                    vb != null -> 1
+                    else -> a.compareTo(b)
+                }
+            }
+            val seen = mutableSetOf<String>()
+            val result = mutableListOf<String>()
+            for (v in sortedLocal + bundled) {
+                if (seen.add(versionKey(v))) {
+                    result.add(v)
+                }
+            }
+            return result.ifEmpty { bundled }
+        }
+    }
+
     /**
      * All versions are extracted locally from the lean4 repo with the following shell command:
      * ```
@@ -39,7 +110,21 @@ class ElanService {
      * curl https://api.github.com/repos/leanprover/lean4/tags |grep name|awk '{print $2}'
      */
     fun toolchains(includeRemote: Boolean): List<String> {
-        return javaClass.classLoader.getResource("toolchains.txt").readText().split("\n")
+        val bundled = javaClass.classLoader.getResource("toolchains.txt")
+            ?.readText()?.split("\n")?.filter { it.isNotBlank() } ?: emptyList()
+        // Also include locally installed toolchains from elan
+        val local = try {
+            val toolchainsDir = elanHomePath.resolve("toolchains").toFile()
+            if (toolchainsDir.isDirectory) {
+                toolchainsDir.listFiles()
+                    ?.filter { it.isDirectory }
+                    ?.map { decodeElanDirName(it.name) }
+                    ?: emptyList()
+            } else emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return mergeAndSortToolchains(local, bundled)
     }
 
     /**
@@ -124,6 +209,37 @@ class ToolchainService(val project: Project) {
 
         fun expectedToolchainPath(project: Project): Path {
             return Path.of(project.basePath!!, TOOLCHAIN_FILE_NAME)
+        }
+
+        /**
+         * Convert a toolchain name (e.g. "leanprover/lean4:v4.29.0") to the elan
+         * directory name (e.g. "leanprover--lean4---v4.29.0").
+         *
+         * Elan uses `--` for `/` and `---` for `:` in directory names.
+         */
+        fun toolchainToDirName(toolchain: String): String {
+            return toolchain.replace("/", "--").replace(":", "---")
+        }
+
+        /**
+         * Resolve the elan toolchain directory path from a toolchain name.
+         * Returns null if the directory does not exist.
+         */
+        fun resolveToolchainPath(toolchain: String): Path? {
+            val dirName = toolchainToDirName(toolchain)
+            val path = Path.of(System.getProperty("user.home"), ".elan", "toolchains", dirName)
+            return if (path.exists()) path else null
+        }
+
+        /**
+         * Read and parse the lean-toolchain file for the given project.
+         * Returns the trimmed toolchain string, or null if the file doesn't exist or is invalid.
+         */
+        fun readToolchain(project: Project): String? {
+            if (project.basePath == null) return null
+            val toolchainFile = expectedToolchainPath(project)
+            if (!toolchainFile.exists() || !toolchainFile.isRegularFile()) return null
+            return toolchainFile.toFile().readText().trim().ifBlank { null }
         }
     }
 

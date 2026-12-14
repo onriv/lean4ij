@@ -72,6 +72,18 @@ import kotlin.math.min
 
 class LeanFile(private val leanProjectService: LeanProjectService, private val file: String) {
 
+    companion object {
+        internal fun isIgnorableRpcError(ex: ResponseErrorException): Boolean {
+            val error = ex.responseError ?: return false
+            val msg = error.message.orEmpty()
+            return (error.code == -32603 && msg == "elaboration interrupted") ||
+                (error.code == -32601 && msg.contains("No RPC method")) ||
+                (error.code == -32801 && msg.contains("Cannot process request to closed file ")) ||
+                (error.code == -32602 && msg.contains("Cannot decode params in RPC call")) ||
+                msg.contains("has been terminated")
+        }
+    }
+
     private val lean4Settings = service<Lean4Settings>()
 
     /**
@@ -150,7 +162,11 @@ class LeanFile(private val leanProjectService: LeanProjectService, private val f
                 }
                 firstLineHighlighter!!.lineMarkerRenderer = leanFileProgressFinishedFillingLineMarkerRender
                 for (highlighter in highlighters) {
-                    markupModel.removeHighlighter(highlighter)
+                    try {
+                        highlighter.dispose()
+                    } catch (_: Throwable) {
+                        // Fix #148: highlighter may belong to a stale document or different editor
+                    }
                 }
                 for (processingInfo in info.processing) {
                     val startLine = processingInfo.range.start.line.let {
@@ -178,11 +194,15 @@ class LeanFile(private val leanProjectService: LeanProjectService, private val f
                     if (endLineOffset < startLineOffset) {
                         continue
                     }
-                    val rangeHighlighter = markupModel.addRangeHighlighter(
-                        leanFileProgressEmptyTextAttributesKey,
-                        startLineOffset, endLineOffset, HighlighterLayer.LAST, HighlighterTargetArea.LINES_IN_RANGE)
-                    rangeHighlighter.lineMarkerRenderer = leanFileProgressFillingLineMarkerRender
-                    ret.add(rangeHighlighter)
+                    try {
+                        val rangeHighlighter = markupModel.addRangeHighlighter(
+                            leanFileProgressEmptyTextAttributesKey,
+                            startLineOffset, endLineOffset, HighlighterLayer.LAST, HighlighterTargetArea.LINES_IN_RANGE)
+                        rangeHighlighter.lineMarkerRenderer = leanFileProgressFillingLineMarkerRender
+                        ret.add(rangeHighlighter)
+                    } catch (_: Throwable) {
+                        // Fix #148: document may have changed between offset calculation and highlighter creation
+                    }
                 }
             }
         }
@@ -248,27 +268,39 @@ class LeanFile(private val leanProjectService: LeanProjectService, private val f
                 thisLogger().info("No virtual file for $file, skip updating infoview")
                 return@launch
             }
-            val session = getSession()
-            val interactiveGoalsParams = InteractiveGoalsParams(session, params, textDocument, position)
-            val interactiveTermGoalParams = InteractiveTermGoalParams(session, params, textDocument, position)
-            // TODO how to determine which diagnostic get?
-            val line = position.line
-            val diagnosticsParams = InteractiveDiagnosticsParams(session, LineRangeParam(LineRange(line, line+1)), textDocument, position)
-            val interactiveGoalsAsync = async { getInteractiveGoals(interactiveGoalsParams) }
-            val interactiveTermGoalAsync = async { getInteractiveTermGoal(interactiveTermGoalParams) }
-            val interactiveDiagnosticsAsync = async { getInteractiveDiagnostics(diagnosticsParams) }
-            // val diagnostics = file.getInteractiveDiagnostics(diagnosticsParams)
-            // Both interactiveGoals and interactiveTermGoal can be null and hence we pass them to
-            // updateInteractiveGoal nullable
-            val interactiveGoals = interactiveGoalsAsync.await()
-            val interactiveTermGoal = interactiveTermGoalAsync.await()
-            val interactiveDiagnostics = interactiveDiagnosticsAsync.await()
+            try {
+                val session = getSession()
+                val interactiveGoalsParams = InteractiveGoalsParams(session, params, textDocument, position)
+                val interactiveTermGoalParams = InteractiveTermGoalParams(session, params, textDocument, position)
+                // TODO how to determine which diagnostic get?
+                val line = position.line
+                val diagnosticsParams = InteractiveDiagnosticsParams(session, LineRangeParam(LineRange(line, line+1)), textDocument, position)
+                val interactiveGoalsAsync = async { getInteractiveGoals(interactiveGoalsParams) }
+                val interactiveTermGoalAsync = async { getInteractiveTermGoal(interactiveTermGoalParams) }
+                val interactiveDiagnosticsAsync = async { getInteractiveDiagnostics(diagnosticsParams) }
+                // val diagnostics = file.getInteractiveDiagnostics(diagnosticsParams)
+                // Both interactiveGoals and interactiveTermGoal can be null and hence we pass them to
+                // updateInteractiveGoal nullable
+                val interactiveGoals = interactiveGoalsAsync.await()
+                val interactiveTermGoal = interactiveTermGoalAsync.await()
+                val interactiveDiagnostics = interactiveDiagnosticsAsync.await()
 
-            // TODO the arguments are passing very deep, need some refactor
-            InfoViewWindowFactory.updateInteractiveGoal(editor, project, virtualFile!!, position, interactiveGoals, interactiveTermGoal, interactiveDiagnostics, allMessage)
+                // TODO the arguments are passing very deep, need some refactor
+                InfoViewWindowFactory.updateInteractiveGoal(editor, project, virtualFile!!, position, interactiveGoals, interactiveTermGoal, interactiveDiagnostics, allMessage)
 
-            project.service<MiniInfoviewService>()
-                .updateCaret(editor, position, interactiveGoals, interactiveTermGoal);
+                project.service<MiniInfoviewService>()
+                    .updateCaret(editor, position, interactiveGoals, interactiveTermGoal);
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TimeoutCancellationException) {
+                thisLogger().debug("Timed out updating internal infoview for $file", e)
+            } catch (e: ResponseErrorException) {
+                if (isIgnorableRpcError(e)) {
+                    thisLogger().debug("Ignoring transient RPC error updating internal infoview for $file: ${e.message}")
+                } else {
+                    throw e
+                }
+            }
         }
     }
 
@@ -317,7 +349,18 @@ class LeanFile(private val leanProjectService: LeanProjectService, private val f
         scopeIO.launch {
             while (true) {
                 delay(9 * 1000)
-                leanProjectService.languageServer.await().rpcKeepAlive(RpcKeepAliveParams(file, session!!))
+                try {
+                    val activeSession = session ?: break
+                    leanProjectService.languageServer.await().rpcKeepAlive(RpcKeepAliveParams(file, activeSession))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ResponseErrorException) {
+                    if (isIgnorableRpcError(e)) {
+                        thisLogger().debug("Stopping RPC keepAlive for $file: ${e.message}")
+                        break
+                    }
+                    throw e
+                }
             }
         }
     }
@@ -363,7 +406,7 @@ class LeanFile(private val leanProjectService: LeanProjectService, private val f
             // TODO refactor this
             val responseError = ex.responseError
             // TODO remove this magic number and find lean source code for it
-            if (responseError.code == -32900 && responseError.message == "Outdated RPC session") {
+            if (responseError?.code == -32900 && responseError.message == "Outdated RPC session") {
                 // Here there is a possibility that rpcCallRaw is called concurrently and all of them failed
                 // the lock in updateSession will avoid update session continuously
                 // also check the comment inside updateSession, in fact we keep it alive forever...
@@ -371,43 +414,10 @@ class LeanFile(private val leanProjectService: LeanProjectService, private val f
                 params.sessionId = session!!
                 return action(params)
             }
-            if (responseError.code == -32603 && responseError.message == "elaboration interrupted") {
-                return null
-            }
-            if (responseError.code == -32601 && responseError.message.contains("No RPC method")) {
-                /**
-                 * TODO this seems weird too
-                 *      2024-08-11 14:17:38,335 [ 624441]   WARN - org.eclipse.lsp4j.jsonrpc.RemoteEndpoint - Unmatched response message: {
-                 *        "jsonrpc": "2.0",
-                 *        "id": "142",
-                 *        "error": {
-                 *          "code": -32601,
-                 *          "message": "No RPC method \u0027Lean.Widget.getInteractiveDiagnostics\u0027 found"
-                 *        }
-                 *      }
-                 */
-                return null
-            }
-            /**
-             * TODO for the following error ,
-             *      Error: {
-             *          "code": -32801,
-             *          "message": "Cannot process request to closed file \u0027file:///....\u0027"
-             *      }
-             * should it be automatically reopen?
-             */
-            if (responseError.code == -32801 && responseError.message.contains("Cannot process request to closed file ")) {
-                return null
-            }
-            if (responseError.code == -32602 && responseError.message.contains("Cannot decode params in RPC call")) {
-                /**
-                 * TODO weird for this error
-                 *      handle it
-                 * {
-                 *   "code": -32602,
-                 *   "message": "Cannot decode params in RPC call \u0027Lean.Widget.InteractiveDiagnostics.infoToInteractive({\"p\":\"2\"})\u0027\nRPC reference \u00272\u0027 is not valid"
-                 * }
-                 */
+            if (isIgnorableRpcError(ex)) {
+                if (responseError?.message?.contains("has been terminated") == true) {
+                    session = null
+                }
                 return null
             }
             throw ex
@@ -483,21 +493,34 @@ class LeanFile(private val leanProjectService: LeanProjectService, private val f
                     //      it seems it quite often just quite almost the end of the file
                     // TODO if triggered all messages, should intermediately render the infoview like invoke updateCaret?
                     thisLogger().info("get all messages for $file, maxLine: $maxLine")
-                    val session = getSession()
-                    val position = Position(0, 0)
-                    val textDocument = TextDocumentIdentifier(LspUtil.quote(file))
-                    val diagnosticsParams = InteractiveDiagnosticsParams(
-                        session,
-                        LineRangeParam(LineRange(0, maxLine + 1)),
-                        textDocument,
-                        position
-                    )
-                    allMessage = getInteractiveDiagnostics(diagnosticsParams)
-                    // after getting all Messages, do an update intermediately...
-                    // to avoid lag
-                    updateCaretIntermediately()
-                    lastMaxLine = maxLine
-                    maxLine = -1
+                    try {
+                        val session = getSession()
+                        val position = Position(0, 0)
+                        val textDocument = TextDocumentIdentifier(LspUtil.quote(file))
+                        val diagnosticsParams = InteractiveDiagnosticsParams(
+                            session,
+                            LineRangeParam(LineRange(0, maxLine + 1)),
+                            textDocument,
+                            position
+                        )
+                        allMessage = getInteractiveDiagnostics(diagnosticsParams)
+                        // after getting all Messages, do an update intermediately...
+                        // to avoid lag
+                        updateCaretIntermediately()
+                        lastMaxLine = maxLine
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: TimeoutCancellationException) {
+                        thisLogger().debug("Timed out getting all messages for $file")
+                    } catch (e: ResponseErrorException) {
+                        if (isIgnorableRpcError(e)) {
+                            thisLogger().debug("Ignoring transient RPC error in getAllMessages for $file: ${e.message}")
+                        } else {
+                            thisLogger().warn("RPC error in getAllMessages for $file: ${e.message}", e)
+                        }
+                    } finally {
+                        maxLine = -1
+                    }
                 }
             }
         }

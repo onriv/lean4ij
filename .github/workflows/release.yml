@@ -87,7 +87,7 @@ jobs:
       - name: Create Pull Request
         if: ${{ github.event.release.body != '' }}
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.PR_TOKEN }}
         run: |
           if git diff --quiet; then
             echo "No changelog changes to commit; skipping PR."

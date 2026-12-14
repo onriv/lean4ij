@@ -26,7 +26,7 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          if [[ "$TAG" == *beta* ]]; then
+          if [[ "${TAG,,}" == *beta* ]]; then
             echo "::error::Refusing to publish beta tag '$TAG'. JetBrains Marketplace does not accept beta versions."
             exit 1
           fi

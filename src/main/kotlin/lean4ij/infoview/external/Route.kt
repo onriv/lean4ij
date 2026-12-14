@@ -399,7 +399,7 @@ private fun DefaultWebSocketServerSession.launchRequest(requestId: String, block
  * Returns `true` if this throwable or any link in its [Throwable.cause] chain represents a
  * routine WebSocket/socket disconnect (closed channel or I/O error) rather than an internal bug (#209).
  */
-private fun Throwable.isWebSocketDisconnect(): Boolean {
+internal fun Throwable.isWebSocketDisconnect(): Boolean {
     var cur: Throwable? = this
     while (cur != null) {
         if (cur is ClosedReceiveChannelException ||

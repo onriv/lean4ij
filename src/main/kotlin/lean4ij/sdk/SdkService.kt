@@ -1,5 +1,6 @@
 package lean4ij.sdk
 
+import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.components.Service
@@ -8,8 +9,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.modules
 import com.intellij.openapi.projectRoots.ProjectJdkTable
 import com.intellij.openapi.projectRoots.Sdk
-import com.intellij.openapi.projectRoots.impl.ProjectJdkImpl
 import com.intellij.openapi.roots.ModuleRootModificationUtil
+import com.intellij.openapi.roots.OrderRootType
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.util.Computable
 import com.intellij.openapi.vfs.VfsUtil
@@ -57,27 +58,26 @@ class SdkService(private val project: Project) {
         val toolchainPath = getHomePath(toolchain)?.toString() ?: return
         val sdkName = toolchain.substringAfterLast("/").replace(':', ' ')
         ApplicationManager.getApplication().invokeLater(
-            { doSetupModule(toolchain, toolchainPath, sdkName) },
+            { doSetupModule(toolchainPath, sdkName) },
             ModalityState.nonModal(),
             project.disposed,
         )
     }
 
-    private fun doSetupModule(toolchain: String, toolchainPath: String, sdkName: String) {
+    private fun doSetupModule(toolchainPath: String, sdkName: String) {
         val sdk = getOrCreateSdk(sdkName, toolchainPath) ?: return
         val basePath = project.basePath ?: return
         // Use the first module rather than requiring exactly one — IntelliJ projects
         // may have multiple modules (e.g. when opened from existing sources).
-        val module = project.modules.firstOrNull()
-        if (module == null) {
+        val module = project.modules.firstOrNull() ?: run {
             thisLogger().warn("No modules found in project, skipping SDK setup")
             return
         }
         thisLogger().info("current module is $basePath")
         try {
             ModuleRootModificationUtil.updateModel(module) { rootModule ->
+                rootModule.sdk = sdk
                 rootModule.contentEntries.firstOrNull()?.run {
-                    rootModule.sdk = sdk
                     val lakePath = Paths.get(basePath, ".lake")
                     if (lakePath.exists()) {
                         VfsUtil.findFile(lakePath, true)?.let { lakeVFile ->
@@ -87,9 +87,7 @@ class SdkService(private val project: Project) {
                 }
             }
             ApplicationManager.getApplication().runWriteAction {
-                val projectRootManager = ProjectRootManager.getInstance(project)
-                projectRootManager.projectSdk = sdk
-                projectRootManager.setProjectSdkName(toolchain, "Lean4")
+                ProjectRootManager.getInstance(project).projectSdk = sdk
             }
             project.save()
         } catch (e: Exception) {
@@ -98,22 +96,56 @@ class SdkService(private val project: Project) {
     }
 
     private fun getOrCreateSdk(sdkName: String, toolchainPath: String): Sdk? {
-        val existing = ProjectJdkTable.getInstance().findJdk(sdkName)
-        if (existing != null) return existing
+        val sdkType = Lean4SdkType.INSTANCE
+        val jdkTable = ProjectJdkTable.getInstance()
         val application = ApplicationManager.getApplication()
+        val existing = jdkTable.findJdk(sdkName)
+        if (existing != null) {
+            repairSdkIfNeeded(existing, sdkType, toolchainPath, application)
+            return existing
+        }
         return try {
             application.runWriteAction(Computable<Sdk> {
-                val newSdk = ProjectJdkImpl(sdkName, Lean4SdkType.INSTANCE)
-                // homePath is essential: IntelliJ uses it for SDK validation,
-                // version detection, persistence, and re-association on project reload.
-                newSdk.homePath = toolchainPath
-                Lean4SdkType.INSTANCE.setupSdkPaths(newSdk)
-                ProjectJdkTable.getInstance().addJdk(newSdk)
+                val newSdk = jdkTable.createSdk(sdkName, sdkType)
+                // Mutate homePath/versionString via SdkModificator (direct setter throws in 2026.x).
+                val modificator = newSdk.sdkModificator
+                modificator.homePath = toolchainPath
+                modificator.versionString = sdkType.getVersionString(toolchainPath)
+                modificator.commitChanges()
+                sdkType.setupSdkPaths(newSdk)
+                jdkTable.addJdk(newSdk)
                 newSdk
             })
         } catch (e: Exception) {
             thisLogger().error("Failed to create Lean SDK", e)
             null
+        }
+    }
+
+    private fun repairSdkIfNeeded(
+        sdk: Sdk,
+        sdkType: Lean4SdkType,
+        toolchainPath: String,
+        application: Application,
+    ) {
+        try {
+            if (sdk.homePath.isNullOrBlank() || sdk.versionString.isNullOrBlank()) {
+                application.runWriteAction {
+                    val modificator = sdk.sdkModificator
+                    if (modificator.homePath.isNullOrBlank()) {
+                        modificator.homePath = toolchainPath
+                    }
+                    if (modificator.versionString.isNullOrBlank()) {
+                        modificator.versionString = sdkType.getVersionString(toolchainPath)
+                    }
+                    modificator.commitChanges()
+                }
+            }
+            if (sdk.rootProvider.getFiles(OrderRootType.CLASSES).isEmpty()) {
+                sdkType.setupSdkPaths(sdk)
+            }
+        } catch (e: Exception) {
+            thisLogger().warn("Failed to repair existing Lean SDK '${sdk.name}'", e)
         }
     }
 }

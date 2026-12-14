@@ -49,4 +49,25 @@ class Lean4LexerTest : LexerTestCase() {
     fun testVariableIsKeyword() {
         assertEquals(listOf("KEYWORD_COMMAND4:variable"), tokenTypes("variable"))
     }
+
+    fun testAddedKeywordsAreLexedCorrectly() {
+        for (kw in listOf("infixl", "infix", "prefix", "postfix", "notation", "abbrev", "inductive", "coinductive", "constant", "axiom", "opaque", "nonrec")) {
+            assertEquals(kw, listOf("KEYWORD_COMMAND4:$kw"), tokenTypes(kw))
+        }
+        for (kw in listOf("#print", "#check_failure")) {
+            assertEquals(kw, listOf("KEYWORD_COMMAND5:$kw"), tokenTypes(kw))
+        }
+        for (kw in listOf("for", "unless", "try", "catch", "finally", "throw")) {
+            assertEquals(kw, listOf("KEYWORD_COMMAND6:$kw"), tokenTypes(kw))
+        }
+        for (kw in listOf("sorry", "admit")) {
+            assertEquals(kw, listOf("KEYWORD_SORRY:$kw"), tokenTypes(kw))
+        }
+    }
+
+    fun testIdentifiersStartingWithAddedKeywords() {
+        for (id in listOf("prefix_x", "forAll", "notation1", "abbrev_a", "inductive2", "tryIt", "admit_me", "throwErr", "opaque_x", "nonrec1", "axiom_1", "constant_fn")) {
+            assertEquals(id, listOf("IDENTIFIER:$id"), tokenTypes(id))
+        }
+    }
 }

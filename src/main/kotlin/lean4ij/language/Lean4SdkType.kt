@@ -1,5 +1,6 @@
 package lean4ij.language
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.projectRoots.AdditionalDataConfigurable
 import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.projectRoots.SdkAdditionalData
@@ -16,9 +17,11 @@ import kotlin.io.path.isDirectory
 class Lean4SdkType : SdkType("Lean4") {
 
     companion object {
-        val INSTANCE = Lean4SdkType()
         private const val LEAN_BIN = "bin/lean"
         private const val SRC_LEAN = "src/lean"
+
+        val INSTANCE: Lean4SdkType
+            get() = SdkType.findInstance(Lean4SdkType::class.java)
     }
 
     override fun saveAdditionalData(additionalData: SdkAdditionalData, additional: Element) {
@@ -71,17 +74,26 @@ class Lean4SdkType : SdkType("Lean4") {
      * Automatically set up source roots when an SDK is configured.
      */
     override fun setupSdkPaths(sdk: Sdk) {
-        val homePath = sdk.homePath ?: return
+        val homePath = sdk.homePath?.takeIf { it.isNotBlank() } ?: return
         val srcLean = Path.of(homePath, SRC_LEAN)
         if (!srcLean.isDirectory()) return
         val modificator = sdk.sdkModificator
         // Only add if not already present
         val existingRoots = modificator.getRoots(OrderRootType.CLASSES).map { it.path }
         val srcLeanFile = VfsUtil.findFile(srcLean, true) ?: return
-        if (existingRoots.none { it.startsWith(srcLean.toString()) }) {
+        if (existingRoots.none { it == srcLeanFile.path }) {
             modificator.addRoot(srcLeanFile, OrderRootType.CLASSES)
         }
-        modificator.commitChanges()
+        val app = ApplicationManager.getApplication()
+        if (app.isWriteAccessAllowed) {
+            modificator.commitChanges()
+        } else if (app.isDispatchThread) {
+            app.runWriteAction { modificator.commitChanges() }
+        } else {
+            app.invokeAndWait {
+                app.runWriteAction { modificator.commitChanges() }
+            }
+        }
     }
 
     override fun createAdditionalDataConfigurable(

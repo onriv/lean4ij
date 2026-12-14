@@ -31,6 +31,75 @@ class ElanService {
         return elanBinPath.resolve("elan")
     }
 
+    companion object {
+        private val SEMVER_REGEX = Regex("""^v(\d+)\.(\d+)\.(\d+)(?:-(rc|m)(\d+))?$""")
+
+        internal fun decodeElanDirName(dirName: String): String {
+            return dirName.replace("---", ":").replace("--", "/")
+        }
+
+        private fun versionKey(toolchain: String): String {
+            return toolchain.substringAfterLast(":")
+                .substringAfterLast("/").let { if (it == toolchain) toolchain else it }
+        }
+
+        private data class ParsedVersion(
+            val major: Int,
+            val minor: Int,
+            val patch: Int,
+            val stageRank: Int, // stable=2, rc=1, m=0
+            val stageNum: Int,
+        ) : Comparable<ParsedVersion> {
+            override fun compareTo(other: ParsedVersion): Int {
+                return compareValuesBy(
+                    this,
+                    other,
+                    { it.major },
+                    { it.minor },
+                    { it.patch },
+                    { it.stageRank },
+                    { it.stageNum },
+                )
+            }
+        }
+
+        private fun parseSemver(toolchain: String): ParsedVersion? {
+            val match = SEMVER_REGEX.matchEntire(versionKey(toolchain)) ?: return null
+            val major = match.groupValues[1].toInt()
+            val minor = match.groupValues[2].toInt()
+            val patch = match.groupValues[3].toInt()
+            val stage = match.groupValues[4]
+            val stageNum = match.groupValues[5].toIntOrNull() ?: 0
+            val stageRank = when (stage) {
+                "" -> 2
+                "rc" -> 1
+                else -> 0
+            }
+            return ParsedVersion(major, minor, patch, stageRank, stageNum)
+        }
+
+        internal fun mergeAndSortToolchains(local: List<String>, bundled: List<String>): List<String> {
+            val sortedLocal = local.sortedWith { a, b ->
+                val va = parseSemver(a)
+                val vb = parseSemver(b)
+                when {
+                    va != null && vb != null -> vb.compareTo(va) // newest semver first
+                    va != null -> -1 // semver entries before non-semver custom names
+                    vb != null -> 1
+                    else -> a.compareTo(b)
+                }
+            }
+            val seen = mutableSetOf<String>()
+            val result = mutableListOf<String>()
+            for (v in sortedLocal + bundled) {
+                if (seen.add(versionKey(v))) {
+                    result.add(v)
+                }
+            }
+            return result.ifEmpty { bundled }
+        }
+    }
+
     /**
      * All versions are extracted locally from the lean4 repo with the following shell command:
      * ```
@@ -49,23 +118,13 @@ class ElanService {
             if (toolchainsDir.isDirectory) {
                 toolchainsDir.listFiles()
                     ?.filter { it.isDirectory }
-                    ?.map { it.name.replace("---", ":").replace("--", "/") }
+                    ?.map { decodeElanDirName(it.name) }
                     ?: emptyList()
             } else emptyList()
         } catch (_: Exception) {
             emptyList()
         }
-        // Merge: local installed first, then bundled (deduplicated)
-        val seen = mutableSetOf<String>()
-        val result = mutableListOf<String>()
-        // Extract version tag from full toolchain name for dedup (e.g. "leanprover/lean4:v4.29.0" -> "v4.29.0")
-        fun versionKey(s: String): String = s.substringAfterLast(":")
-            .substringAfterLast("/").let { if (it == s) s else it }
-        for (v in local + bundled) {
-            val key = versionKey(v)
-            if (seen.add(key)) result.add(v)
-        }
-        return result.ifEmpty { bundled }
+        return mergeAndSortToolchains(local, bundled)
     }
 
     /**

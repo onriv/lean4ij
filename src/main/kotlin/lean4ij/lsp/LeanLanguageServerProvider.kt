@@ -54,12 +54,9 @@ internal class LeanLanguageServerProvider(val project: Project) : ProcessStreamC
      */
     private fun setServerCommand() {
 
-        val toolchain = ToolchainService.readToolchain(project)
-        if (toolchain == null) {
-            // No lean-toolchain file — not a lean project or file is invalid.
-            // Error is shown when user opens a lean file (see LeanFileOpenedListener).
-            return
-        }
+        // No lean-toolchain file — not a lean project or file is invalid.
+        // Error is shown when user opens a lean file (see LeanFileOpenedListener).
+        val toolchain = ToolchainService.readToolchain(project) ?: return
         val toolchainPath = ToolchainService.resolveToolchainPath(toolchain)
         if (toolchainPath == null) {
             val dirName = ToolchainService.toolchainToDirName(toolchain)

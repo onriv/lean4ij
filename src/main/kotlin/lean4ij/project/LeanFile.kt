@@ -21,9 +21,11 @@ import com.intellij.platform.util.progress.withProgressText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -240,36 +242,52 @@ class LeanFile(private val leanProjectService: LeanProjectService, private val f
         }
     }
 
+    /**
+     * The pending/running internal infoview update. Every caret move and every keystroke asks for an update. We only
+     * keep the latest one and cancel previous ones, as only that one is relevant.
+     */
+    private var infoviewUpdateJob: Job? = null
+    private val infoviewUpdateLock = Any()
+
     private fun updateInternalInfoview(editor: Editor, params: PlainGoalParams) {
+        // called from the EDT (caret/document listeners) and from background coroutines (getAllMessages)
+        synchronized(infoviewUpdateLock) {
+            infoviewUpdateJob?.cancel()
+            infoviewUpdateJob = leanProjectService.scope.launch {
+                delay(INFOVIEW_UPDATE_DEBOUNCE_MILLIS)
+                refreshInternalInfoview(editor, params)
+            }
+        }
+    }
+
+    private suspend fun refreshInternalInfoview(editor: Editor, params: PlainGoalParams) = coroutineScope<Unit> {
         val textDocument = params.textDocument
         val position = params.position
-        leanProjectService.scope.launch {
-            if (virtualFile == null) {
-                thisLogger().info("No virtual file for $file, skip updating infoview")
-                return@launch
-            }
-            val session = getSession()
-            val interactiveGoalsParams = InteractiveGoalsParams(session, params, textDocument, position)
-            val interactiveTermGoalParams = InteractiveTermGoalParams(session, params, textDocument, position)
-            // TODO how to determine which diagnostic get?
-            val line = position.line
-            val diagnosticsParams = InteractiveDiagnosticsParams(session, LineRangeParam(LineRange(line, line+1)), textDocument, position)
-            val interactiveGoalsAsync = async { getInteractiveGoals(interactiveGoalsParams) }
-            val interactiveTermGoalAsync = async { getInteractiveTermGoal(interactiveTermGoalParams) }
-            val interactiveDiagnosticsAsync = async { getInteractiveDiagnostics(diagnosticsParams) }
-            // val diagnostics = file.getInteractiveDiagnostics(diagnosticsParams)
-            // Both interactiveGoals and interactiveTermGoal can be null and hence we pass them to
-            // updateInteractiveGoal nullable
-            val interactiveGoals = interactiveGoalsAsync.await()
-            val interactiveTermGoal = interactiveTermGoalAsync.await()
-            val interactiveDiagnostics = interactiveDiagnosticsAsync.await()
-
-            // TODO the arguments are passing very deep, need some refactor
-            InfoViewWindowFactory.updateInteractiveGoal(editor, project, virtualFile!!, position, interactiveGoals, interactiveTermGoal, interactiveDiagnostics, allMessage)
-
-            project.service<MiniInfoviewService>()
-                .updateCaret(editor, position, interactiveGoals, interactiveTermGoal);
+        if (virtualFile == null) {
+            thisLogger().info("No virtual file for $file, skip updating infoview")
+            return@coroutineScope
         }
+        val session = getSession()
+        val interactiveGoalsParams = InteractiveGoalsParams(session, params, textDocument, position)
+        val interactiveTermGoalParams = InteractiveTermGoalParams(session, params, textDocument, position)
+        // TODO how to determine which diagnostic get?
+        val line = position.line
+        val diagnosticsParams = InteractiveDiagnosticsParams(session, LineRangeParam(LineRange(line, line+1)), textDocument, position)
+        val interactiveGoalsAsync = async { getInteractiveGoals(interactiveGoalsParams) }
+        val interactiveTermGoalAsync = async { getInteractiveTermGoal(interactiveTermGoalParams) }
+        val interactiveDiagnosticsAsync = async { getInteractiveDiagnostics(diagnosticsParams) }
+        // val diagnostics = file.getInteractiveDiagnostics(diagnosticsParams)
+        // Both interactiveGoals and interactiveTermGoal can be null and hence we pass them to
+        // updateInteractiveGoal nullable
+        val interactiveGoals = interactiveGoalsAsync.await()
+        val interactiveTermGoal = interactiveTermGoalAsync.await()
+        val interactiveDiagnostics = interactiveDiagnosticsAsync.await()
+
+        // TODO the arguments are passing very deep, need some refactor
+        InfoViewWindowFactory.updateInteractiveGoal(editor, project, virtualFile!!, position, interactiveGoals, interactiveTermGoal, interactiveDiagnostics, allMessage)
+
+        project.service<MiniInfoviewService>()
+            .updateCaret(editor, position, interactiveGoals, interactiveTermGoal)
     }
 
     fun updateFileProcessingInfo(info: FileProgressProcessingInfo) {
@@ -567,5 +585,7 @@ class LeanFile(private val leanProjectService: LeanProjectService, private val f
         }
     }
 
+    companion object {
+        const val INFOVIEW_UPDATE_DEBOUNCE_MILLIS = 50L
+    }
 }
-

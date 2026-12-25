@@ -70,32 +70,44 @@ class LeanLanguageServer(val languageServer: InternalLeanLanguageServer) {
         return rpcConnectAsync(params).await()
     }
 
+    /**
+     * Awaits the future returned by lsp4j itself, so that cancelling the coroutine sends `$/cancelRequest` to the
+     * server. Do not await a future derived from it (e.g. via `thenApply`): cancelling that one does not cancel the
+     * request.
+     */
     suspend fun rpcCall(params: RpcCallParams): JsonElement? {
         return rpcCallAsync(params).await()
     }
 
     suspend fun getInteractiveGoals(params: InteractiveGoalsParams): InteractiveGoals? {
-        return getInteractiveGoalsAsync(params).await()
+        return gson.fromJson(rpcCall(params))
     }
 
     suspend fun getInteractiveTermGoal(params: InteractiveTermGoalParams): InteractiveTermGoal? {
-        return getInteractiveTermGoalAsync(params).await()
+        return gson.fromJson(rpcCall(params))
     }
 
     suspend fun getInteractiveDiagnostics(params: InteractiveDiagnosticsParams): List<InteractiveDiagnostics>? {
-        return getInteractiveDiagnosticsAsync(params).await()
+        return gson.fromJson(rpcCall(params))
     }
 
+    /**
+     * TODO weird, where is this params [InteractiveInfoParams] and return result [CodeWithInfos]
+     *      from?   it seems incorrect
+     */
     suspend fun infoToInteractive(params: InteractiveInfoParams): InfoPopup {
-        return infoToInteractiveAsync(params).await()
+        return gson.fromJson(rpcCall(params))
     }
 
+    /**
+     * the rpc call for showing trace in infoview
+     */
     suspend fun lazyTraceChildrenToInteractive(params: LazyTraceChildrenToInteractiveParams): List<TaggedText<MsgEmbed>>? {
-        return lazyTraceChildrenToInteractiveAsync(params).await()
+        return gson.fromJson(rpcCall(params))
     }
 
     suspend fun getGotoLocation(params: GetGoToLocationParams) : List<DefinitionTarget>? {
-        return getGotoLocationAsync(params).await()
+        return gson.fromJson(rpcCall(params))
     }
 
 
@@ -113,49 +125,6 @@ class LeanLanguageServer(val languageServer: InternalLeanLanguageServer) {
 
     fun rpcCallAsync(params: RpcCallParams): CompletableFuture<JsonElement?> {
         return languageServer.rpcCall(params)
-    }
-
-    fun getInteractiveGoalsAsync(params: InteractiveGoalsParams): CompletableFuture<InteractiveGoals?> {
-        return languageServer.rpcCall(params).thenApply {
-            gson.fromJson(it)
-        }
-    }
-
-    fun getInteractiveTermGoalAsync(params: InteractiveTermGoalParams): CompletableFuture<InteractiveTermGoal?> {
-        return languageServer.rpcCall(params).thenApply {
-            gson.fromJson(it)
-        }
-    }
-
-    fun getInteractiveDiagnosticsAsync(params: InteractiveDiagnosticsParams): CompletableFuture<List<InteractiveDiagnostics>?> {
-        return languageServer.rpcCall(params).thenApply {
-            gson.fromJson(it)
-        }
-    }
-
-    /**
-     * TODO weird, where is this params [InteractiveInfoParams] and return result [CodeWithInfos]
-     *      from?   it seems incorrect
-     */
-    fun infoToInteractiveAsync(params: InteractiveInfoParams): CompletableFuture<InfoPopup> {
-        return languageServer.rpcCall(params).thenApply {
-            gson.fromJson(it)
-        }
-    }
-
-    /**
-     * the rpc call for showing trace in infoview
-     */
-    fun lazyTraceChildrenToInteractiveAsync(params: LazyTraceChildrenToInteractiveParams): CompletableFuture<List<TaggedText<MsgEmbed>>?> {
-        return languageServer.rpcCall(params).thenApply {
-            gson.fromJson(it)
-        }
-    }
-
-    fun getGotoLocationAsync(params: GetGoToLocationParams) : CompletableFuture<List<DefinitionTarget>?> {
-        return languageServer.rpcCall(params).thenApply {
-            gson.fromJson(it)
-        }
     }
 
 

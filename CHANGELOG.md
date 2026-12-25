@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix Lean files failing to open after `lake` created or recreated folders under `.lake` while the IDE was open.
+
 ## [0.2.9] - 2026-12-09
 
 Thanks to @slavam2605 for [#224](https://github.com/onriv/lean4ij/pull/224), which brings most of the changes in this release.

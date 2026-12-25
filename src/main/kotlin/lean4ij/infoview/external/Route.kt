@@ -28,6 +28,7 @@ import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import lean4ij.infoview.Lean4TextAttributesKeys
 import lean4ij.infoview.external.data.ApplyEditParam
@@ -353,13 +354,20 @@ private suspend fun WebSocketSession.sendWithLog(msg: String) {
 private fun DefaultWebSocketServerSession.launchRequest(requestId: String, block: suspend () -> Any?) = launch {
     val id = requestId.toInt()
     val resp: Map<String, Any?> = try {
-        mapOf("requestId" to id, "method" to "rpcResponse", "data" to block())
+        mapOf("requestId" to id, "method" to "rpcResponse", "data" to retryWhileFileClosed(block = block))
     } catch (e: CancellationException) {
         throw e
     } catch (e: ResponseErrorException) {
-        logger.warn("ws request $id failed: ${e.responseError}")
+        val error = e.responseError
+        val code = if (isClosedFileError(error.code, error.message)) {
+            logger.info("ws request $id to closed file: ${error.message}")
+            REQUEST_FAILED
+        } else {
+            logger.warn("ws request $id failed: $error")
+            error.code
+        }
         mapOf("requestId" to id, "method" to "rpcResponse",
-            "error" to mapOf("code" to e.responseError.code, "message" to e.responseError.message))
+            "error" to mapOf("code" to code, "message" to error.message))
     } catch (e: Exception) {
         logger.error("ws request $id failed", e)
         mapOf("requestId" to id, "method" to "rpcResponse",
@@ -367,6 +375,34 @@ private fun DefaultWebSocketServerSession.launchRequest(requestId: String, block
     }
     sendWithLog(wsGson.toJson(resp))
 }
+
+/**
+ * A file can be reported as closed only because its `didOpen` has not reached the server yet (at startup, or while
+ * [lean4ij.project.LeanFile.restart] reopens it), so retry for about 3 seconds before giving up.
+ */
+private val CLOSED_FILE_RETRY_DELAYS_MILLIS = listOf(100L, 200L, 400L, 800L, 1600L)
+
+internal suspend fun <T> retryWhileFileClosed(
+    delaysMillis: List<Long> = CLOSED_FILE_RETRY_DELAYS_MILLIS,
+    block: suspend () -> T
+): T {
+    for (delayMillis in delaysMillis) {
+        try {
+            return block()
+        } catch (e: ResponseErrorException) {
+            if (!isClosedFileError(e.responseError.code, e.responseError.message)) throw e
+        }
+        delay(delayMillis)
+    }
+    return block()
+}
+
+/** LSP `RequestFailed`; the infoview does not retry it */
+private const val REQUEST_FAILED = -32803
+private const val CONTENT_MODIFIED = -32801
+
+internal fun isClosedFileError(code: Int, message: String?): Boolean =
+    code == CONTENT_MODIFIED && message?.startsWith("Cannot process request to closed file") == true
 
 inline fun <reified T> fromJson(json: String) : T {
     return LeanLanguageServer.gson.fromJson(json, T::class.java)

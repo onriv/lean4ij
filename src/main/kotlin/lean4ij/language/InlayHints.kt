@@ -30,6 +30,8 @@ import com.intellij.openapi.util.text.StringUtil
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
 import com.jetbrains.rd.util.lifetime.intersect
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
@@ -97,8 +99,15 @@ class HintSet {
         }
     }
 
+    /** releases the range markers; they are otherwise updated by the document on every edit until GC'd */
+    fun dispose() {
+        this.hints.forEach { it.position.dispose() }
+    }
+
     fun dumpHints(sink: InlayTreeSink) {
         this.hints.forEach { hint ->
+            // invalid once the text around the marker was deleted
+            if (!hint.position.isValid) return@forEach
             sink.addPresentation(InlineInlayPosition(hint.position.startOffset, false), hasBackground = true) {
                 this.addHint(hint)
             }
@@ -107,37 +116,46 @@ class HintSet {
 }
 
 class HintCache {
-    var ongoingCache = ConcurrentHashMap<LeanFile, Pair<Long, CompletableFuture<HintSet>>>()
+    private class Pending(val time: Long, val hints: CompletableFuture<HintSet>, val job: Job)
+
+    private val ongoingCache = ConcurrentHashMap<LeanFile, Pending>()
     // items that may not be valid
     // but they are complete and can be used at the very least
-    var dirtyCache = ConcurrentHashMap<LeanFile, HintSet>()
+    private val dirtyCache = ConcurrentHashMap<LeanFile, HintSet>()
 
-    /* returns (need re-computation, displaySet) */
+    /** returns the computation for this document version, or null if it must be (re)started */
     fun query(file: LeanFile, time: Long): CompletableFuture<HintSet>? {
         val cur = ongoingCache[file] ?: return null
+        return if (cur.time == time) cur.hints else null
+    }
 
-        // we do not have a run scheduled for this version
-        if (cur.first != time) {
-            cur.second.cancel(true)
-
-            return null
-        }
-        else {
-            return cur.second
+    /**
+     * Registers the computation for [time] and cancels the previous one.
+     */
+    fun insert(file: LeanFile, time: Long, hints: CompletableFuture<HintSet>, job: Job) {
+        ongoingCache.put(file, Pending(time, hints, job))?.let {
+            it.job.cancel()
+            it.hints.cancel(false)
         }
     }
 
-    fun insert(file: LeanFile, time: Long, hints: CompletableFuture<HintSet>) {
-        ongoingCache[file]?.second?.cancel(true);
-        ongoingCache[file] = Pair(time, hints)
-    }
-
-    fun queryDirty(file: LeanFile): HintSet? {
-        return dirtyCache.get(file)
+    /**
+     * Dumps the last complete hints, if any. Split editors share this cache, so the lock keeps [insertDirty] in another
+     * pass from disposing the hints while they are being dumped.
+     */
+    fun dumpDirty(file: LeanFile, sink: InlayTreeSink) {
+        synchronized(dirtyCache) {
+            dirtyCache[file]?.dumpHints(sink)
+        }
     }
 
     fun insertDirty(file: LeanFile, hints: HintSet) {
-        dirtyCache[file] = hints
+        synchronized(dirtyCache) {
+            val old = dirtyCache.put(file, hints)
+            if (old != null && old !== hints) {
+                old.dispose()
+            }
+        }
     }
 }
 
@@ -148,6 +166,7 @@ abstract class InlayHintBase(protected val editor: Editor, protected val project
 
     companion object {
         const val TIMEOUT_DEBOUNCE_MILLIS: Long = 20
+        const val RECOMPUTE_DEBOUNCE_MILLIS: Long = 300
 
         val lean4Settings = service<Lean4Settings>()
         val scheduledRecomputations = synchronizedMap(IdentityHashMap<PsiFile, Long>());
@@ -185,9 +204,10 @@ abstract class InlayHintBase(protected val editor: Editor, protected val project
         else {
             // recompute
             hints = CompletableFuture<HintSet>()
-            hintCache.insert(leanFile, element.containingFile.modificationStamp, hints)
-            leanProject.scope.launch {
-                val content = editor.document.text
+            val job = leanProject.scope.launch(start = CoroutineStart.LAZY) {
+                // this computation is cancelled by the next modification, so we can debounce using delay
+                delay(RECOMPUTE_DEBOUNCE_MILLIS)
+                val content = ReadAction.compute<String, Throwable> { editor.document.text }
                 val actualHints = computeFor(leanFile, content)
                 hints.complete(actualHints)
 
@@ -196,9 +216,12 @@ abstract class InlayHintBase(protected val editor: Editor, protected val project
 
                 debounceRecompute(element.containingFile)
             }
+            hintCache.insert(leanFile, time, hints, job)
+            job.start()
         }
 
-        if (hints.isDone) {
+        // a future can be cancelled when two collections for the same file race; treat it as not done
+        if (hints.isDone && !hints.isCompletedExceptionally) {
             val hs = hints.get()
             hs.dumpHints(sink)
             hintCache.insertDirty(leanFile, hs)
@@ -206,8 +229,7 @@ abstract class InlayHintBase(protected val editor: Editor, protected val project
         else {
             // it will reschedule once its finished
             // but in the meantime, put the old (dirty) hints
-            val backup = hintCache.queryDirty(leanFile)
-            backup?.dumpHints(sink)
+            hintCache.dumpDirty(leanFile, sink)
         }
     }
 

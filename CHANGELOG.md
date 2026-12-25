@@ -9,6 +9,7 @@
 - Fix the UI freezing for seconds while typing or moving the caret after working for a while, caused by the internal infoview's fold regions slowing down with every refresh.
 - Fix background tasks of the internal infoview accumulating with every caret move, which made the IDE slower over time.
 - Reduce work per keystroke: internal infoview refreshes are debounced and outdated requests are cancelled.
+- Fix inlay hints sending a growing number of requests to the Lean server while typing in larger files.
 
 ## [0.2.9] - 2026-12-09
 

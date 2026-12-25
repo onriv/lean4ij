@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix the UI freezing for seconds while typing or moving the caret after working for a while, caused by the internal infoview's fold regions slowing down with every refresh.
+
 ## [0.2.9] - 2026-12-09
 
 Thanks to @slavam2605 for [#224](https://github.com/onriv/lean4ij/pull/224), which brings most of the changes in this release.

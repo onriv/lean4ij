@@ -7,6 +7,9 @@ import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.ex.FoldingListener
 import com.intellij.openapi.editor.markup.HighlighterLayer
 import com.intellij.openapi.editor.markup.HighlighterTargetArea
+import com.intellij.openapi.editor.ex.util.EditorUtil
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.Key
 import lean4ij.infoview.Lean4TextAttributesKeys
 import lean4ij.infoview.InfoViewWindowFactory
 import lean4ij.infoview.LeanInfoviewContext
@@ -16,6 +19,7 @@ import lean4ij.lsp.data.InteractiveHypothesisBundle
 import lean4ij.lsp.data.SubexprInfo
 import lean4ij.lsp.data.TaggedText
 import java.lang.ProcessHandle.Info
+import java.util.IdentityHashMap
 
 fun info(click: LeanInfoviewContext.(InfoObjectModel) -> Unit, init: InfoObjectBuilder.()->Unit) : InfoObjectModel {
     val infoObjectBuilder = InfoObjectBuilder().apply {
@@ -195,27 +199,42 @@ class InfoObjectModel(
         for (action in attrList) {
             action(editorEx)
         }
+        val callbacks = foldCallbacks(editorEx)
+        callbacks.clear()
         editorEx.foldingModel.runBatchFoldingOperation {
             editorEx.foldingModel.clearFoldRegions()
             for (folding in foldsList) {
                 val foldRegion = editorEx.foldingModel.addFoldRegion(folding.startOffset, folding.endOffset, folding.placeholderText)
-                foldRegion?.apply {
-                    isExpanded = if (folding.isAllMessages) {
-                        InfoViewWindowFactory.expandAllMessage
-                    } else {
-                        folding.expanded
-                    }
+                    ?: continue
+                foldRegion.isExpanded = if (folding.isAllMessages) {
+                    InfoViewWindowFactory.expandAllMessage
+                } else {
+                    folding.expanded
                 }
-                editorEx.foldingModel.addListener(object : FoldingListener {
-                    override fun onFoldRegionStateChange(region: FoldRegion) {
-                        if (region == foldRegion) {
-                            folding.listener?.invoke(region)
-                        }
-                    }
-                }) {
-                    // TODO should some disposal add here?
-                }
+                folding.listener?.let { callbacks[foldRegion] = it }
             }
+        }
+    }
+
+    companion object {
+        private val FOLD_CALLBACKS = Key.create<MutableMap<FoldRegion, (FoldRegion) -> Unit>>("lean4ij.infoview.foldCallbacks")
+
+        /**
+         * Returns the fold-callback map of [editorEx], installing the single dispatching [FoldingListener]
+         * (bound to the editor's lifetime) the first time.
+         */
+        private fun foldCallbacks(editorEx: EditorEx): MutableMap<FoldRegion, (FoldRegion) -> Unit> {
+            editorEx.getUserData(FOLD_CALLBACKS)?.let { return it }
+            val callbacks: MutableMap<FoldRegion, (FoldRegion) -> Unit> = IdentityHashMap()
+            editorEx.putUserData(FOLD_CALLBACKS, callbacks)
+            val listenerDisposable = Disposer.newDisposable("lean4ij infoview fold callbacks")
+            EditorUtil.disposeWithEditor(editorEx, listenerDisposable)
+            editorEx.foldingModel.addListener(object : FoldingListener {
+                override fun onFoldRegionStateChange(region: FoldRegion) {
+                    callbacks[region]?.invoke(region)
+                }
+            }, listenerDisposable)
+            return callbacks
         }
     }
 

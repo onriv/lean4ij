@@ -8,8 +8,6 @@ import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.editor.ex.EditorEventMulticasterEx
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.text.LineColumn
-import com.intellij.openapi.util.text.StringUtil
 import lean4ij.project.LeanProjectService
 import lean4ij.util.LeanUtil
 
@@ -27,8 +25,10 @@ class Lean4DocumentListener(private val project: Project) : DocumentListener {
             // TODO do some refactor here, extract similar code
             val leanProjectService = project.service<LeanProjectService>()
             val editor = EditorFactory.getInstance().getEditors(document).firstOrNull() ?: return
-            val lineCol: LineColumn = StringUtil.offsetToLineColumn(document.text, event.offset) ?: return
-            val position = LogicalPosition(lineCol.line, lineCol.column)
+            // computed from the document's line index; `document.text` would copy the whole file on every keystroke
+            val offset = event.offset.coerceIn(0, document.textLength)
+            val line = document.getLineNumber(offset)
+            val position = LogicalPosition(line, offset - document.getLineStartOffset(line))
             // TODO this may be duplicated with caret events some times
             //      but without this there are cases no caret events but document changed events
             //      maybe some debounce

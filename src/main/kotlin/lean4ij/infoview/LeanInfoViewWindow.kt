@@ -164,8 +164,9 @@ class LeanInfoViewWindow(val toolWindow: ToolWindow) : SimpleToolWindowPanel(tru
         //      it seems so, otherwise the hyperlinks seems mixed and requires remove
         //      but still, maybe only one is better, try to remove old hyperlinks
         //      check if multiple editors would leak or not
-        if (mouseMotionListener != null) {
-            editorEx.removeEditorMouseMotionListener(mouseMotionListener!!)
+        mouseMotionListener?.let {
+            editorEx.removeEditorMouseMotionListener(it)
+            it.dispose()
         }
         // TODO this can be refactored to the InfoviewRender class, in that way the definition of hovering
         //      can be done in the same time when the rendering is defined
@@ -180,7 +181,7 @@ class LeanInfoViewWindow(val toolWindow: ToolWindow) : SimpleToolWindowPanel(tru
         editorEx.addEditorMouseListener(mouseListener!!)
     }
 
-    private var mouseMotionListener : EditorMouseMotionListener? = null
+    private var mouseMotionListener : InfoviewMouseMotionListener? = null
 
     private var mouseListener : EditorMouseListener? = null
 

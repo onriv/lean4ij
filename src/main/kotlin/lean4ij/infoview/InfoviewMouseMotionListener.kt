@@ -12,6 +12,7 @@ import com.intellij.openapi.editor.markup.HighlighterTargetArea
 import com.intellij.openapi.editor.markup.RangeHighlighter
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.ui.awt.RelativePoint
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -23,14 +24,20 @@ import java.awt.Color
 class InfoviewMouseMotionListener(val context: LeanInfoviewContext) : EditorMouseMotionListener {
 
     private val lean4Settings = service<Lean4Settings>()
-    private val offsetsFlow = Channel<InfoviewPopupDocumentation?>()
+    private val offsetsFlow = Channel<InfoviewPopupDocumentation?>(Channel.CONFLATED)
     private var hyperLink: RangeHighlighter? = null
     private val support = EditorHyperlinkSupport.get(context.infoviewEditor)
 
-    init {
-        context.leanProject.scope.launch {
-            tryEmitHover()
-        }
+    /**
+     * The hover job, which is cancelled when the listener is replaced.
+     */
+    private val hoverJob: Job = context.leanProject.scope.launch {
+        tryEmitHover()
+    }
+
+    fun dispose() {
+        hoverJob.cancel()
+        offsetsFlow.close()
     }
 
     private val leanInfoviewService
@@ -66,18 +73,14 @@ class InfoviewMouseMotionListener(val context: LeanInfoviewContext) : EditorMous
             support.removeHyperlink(hyperLink!!)
         }
         if (!e.isOverText) {
-            context.leanProject.scope.launch {
-                offsetsFlow.send(null)
-                leanInfoviewService.contextInfo = null
-            }
+            offsetsFlow.trySend(null)
+            leanInfoviewService.contextInfo = null
             return
         }
         val c : Triple<ContextInfo, Int, Int>? = context.rootObjectModel.getCodeContext(e.offset)
         if (c == null) {
-            context.leanProject.scope.launch {
-                offsetsFlow.send(null)
-                leanInfoviewService.contextInfo = null
-            }
+            offsetsFlow.trySend(null)
+            leanInfoviewService.contextInfo = null
             return
         }
 
@@ -103,16 +106,14 @@ class InfoviewMouseMotionListener(val context: LeanInfoviewContext) : EditorMous
             }
         }
         createPopup(c, attr)
-        context.leanProject.scope.launch {
-            leanInfoviewService.contextInfo = Triple(c.first, context.file, context.position)
-            offsetsFlow.send(
-                // TODO move argument of popup document to context too
-                InfoviewPopupDocumentation(
-                    context.leanProject.scope, context.leanInfoViewWindow, context.file, context.position, c.first,
-                    RelativePoint(e.mouseEvent)
-                )
+        leanInfoviewService.contextInfo = Triple(c.first, context.file, context.position)
+        offsetsFlow.trySend(
+            // TODO move argument of popup document to context too
+            InfoviewPopupDocumentation(
+                context.leanProject.scope, context.leanInfoViewWindow, context.file, context.position, c.first,
+                RelativePoint(e.mouseEvent)
             )
-        }
+        )
     }
 
     /**

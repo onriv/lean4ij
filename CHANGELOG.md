@@ -7,6 +7,7 @@
 ### Fixed
 
 - Fix the UI freezing for seconds while typing or moving the caret after working for a while, caused by the internal infoview's fold regions slowing down with every refresh.
+- Fix background tasks of the internal infoview accumulating with every caret move, which made the IDE slower over time.
 
 ## [0.2.9] - 2026-12-09
 
